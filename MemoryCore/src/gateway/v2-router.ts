@@ -1,4 +1,4 @@
-import { mergeProfileSources, readProfileSources } from "../core/profile/profile-sources.js";
+import { mergeProfileSources, readProfileSources, writeProfileSources } from "../core/profile/profile-sources.js";
 /**
  * TDAI Memory Gateway — v2 REST Router.
  *
@@ -2106,6 +2106,8 @@ async function handleScenarioWrite(body: unknown, _auth: V2AuthContext, requestI
   }
 
   await storage.writeFile(key, finalContent);
+  // An edit rewrites the same derived profile, so it keeps that profile's lineage.
+  await writeProfileSources(storage, key, finalContent, await readProfileSources(storage, key, existing));
 
   // Sync L2 to VDB profiles + refresh scene index (best-effort)
   const store = deps.getStore();
@@ -2270,7 +2272,10 @@ async function handleCoreWrite(body: unknown, _auth: V2AuthContext, requestId: s
   // the persona as corrupted and delete the COS copy.
   const personaBody = stripSceneNavigation(content).trim();
 
+  const existing = await storage.readFile(StoragePaths.persona);
   await storage.writeFile(StoragePaths.persona, personaBody);
+  // An edit rewrites the same derived profile, so it keeps that profile's lineage.
+  if (existing !== null) await writeProfileSources(storage, StoragePaths.persona, personaBody, await readProfileSources(storage, StoragePaths.persona, existing));
 
   // Sync L3 persona to VDB profiles (best-effort)
   const store = deps.getStore();
