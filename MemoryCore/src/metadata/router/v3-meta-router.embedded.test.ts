@@ -18,7 +18,7 @@ async function call(
     "POST",
     async () => body as never,
     (_res, status, body) => void responses.push({ status, body }),
-    { getMetadataService: () => service, logger: console, embeddedOwnerUserId },
+    { getMetadataService: () => service, logger: console, embeddedOwnerUserId, getSupportedAgents: () => [] },
   );
   return responses[0];
 }
