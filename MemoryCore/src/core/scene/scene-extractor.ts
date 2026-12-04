@@ -556,7 +556,7 @@ export class SceneExtractor {
       for (const memory of memories) {
         if (memory.metadata?.evidence_version !== 1) continue;
         const sources = memory.source_message_ids ?? [];
-        if (!(memory.id && sourceText.includes(memory.id)) && !(sources.length && sources.every((id) => sourceText.includes(id)))) {
+        if (!(memory.id && sourceText.includes(memory.id)) && !(sources.length && sources.every((id) => id.split("--").every((part) => sourceText.includes(part))))) {
           throw new Error(`L2 omitted verified memory ${memory.id}; extraction cursor must not advance`);
         }
       }
