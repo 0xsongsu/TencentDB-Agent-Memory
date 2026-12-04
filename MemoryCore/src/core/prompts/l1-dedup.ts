@@ -23,6 +23,7 @@ export const CONFLICT_DETECTION_SYSTEM_PROMPT = `Compare each new memory with it
 - merge: only for the same fact in the same scope with genuinely complementary information; every detail must be supported by evidence. Never merge different tasks or people because they share a topic.
 - Never turn tasks, test observations or assistant statements into long-term rules, system guarantees, personality or user claims. A single "hello" that reached an activity may only be described as that test's result.
 - Keep the new memory's type, scope and explicit_long_term; merging never raises certainty or priority. Do not add team, occupation, psychology, time or completion state.
+- Time order: a new memory's event_time is when its conversation happened; a candidate's timestamps are when its conversations happened. A backlog can deliver older conversations after newer ones. If event_time is earlier than the candidate's latest timestamp, the new memory is a late backfill: never update over the newer candidate; merge only non-contradicting details and keep the candidate's newer conclusion; store a contradicting one separately. Apply update only when the new memory is newer or the order cannot be told.
 - target_ids come only from that new memory's related candidates; store/skip use an empty array. For merge/update, merged_timestamps keeps the input timestamps and never invents any; Z is UTC.
 
 Output structure: [{"record_id":"new ID","action":"store|skip|update|merge","target_ids":[],"merged_content":"merge/update only","merged_type":"keep the new type","merged_priority":80,"merged_timestamps":[]}]
@@ -68,6 +69,14 @@ export const WORK_CONFLICT_DETECTION_SYSTEM_PROMPT = `You are a team work memory
 5. **Timestamp handling**:
    - For merge / update, merged_timestamps should contain **the union of the timestamps of all related memories** (deduplicated and sorted).
    - This keeps the full timeline of how the work fact, task or method evolved.
+
+6. **Time order (important)**:
+   - A new memory's \`event_time\` is when its conversation actually happened; a candidate's \`timestamps\` are when its conversations happened.
+   - A backlog can deliver older conversations **after** newer ones. If the new memory's \`event_time\` is **earlier** than the candidate's latest timestamp, it is a **late backfill of old information**:
+     - **Never use update to overwrite the newer candidate** (for example, an old task state or an old decision must not replace a newer one);
+     - Non-contradicting additions → merge, keeping the candidate's newer conclusion;
+     - Contradicting information → store it as a separate memory and leave the candidate unchanged.
+   - Only when the new memory is newer (or the order cannot be told) apply the update rules above with the new memory as the base.
 
 ## Output format
 
@@ -172,6 +181,7 @@ export function formatBatchConflictPrompt(matches: CandidateMatch[]): string {
         scene_name: m.newMemory.scene_name,
         source_message_ids: m.newMemory.source_message_ids,
         metadata: m.newMemory.metadata,
+        ...(m.newMemory.event_time ? { event_time: m.newMemory.event_time } : {}),
       },
       null,
       2,

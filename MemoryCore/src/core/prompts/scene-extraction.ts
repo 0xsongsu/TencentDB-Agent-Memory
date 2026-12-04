@@ -22,18 +22,31 @@
  */
 
 import type { MemoryPromptMode } from "../../config.js";
+import { renderL2TemplateSlot, type TemplateRenderContext } from "../memory-prompt/template.js";
 
 export interface SceneExtractionPromptParams {
   memoriesJson: string;
   sceneSummaries: string;
   currentTimestamp: string;
   sceneCountWarning?: string;
+  /**
+   * Warning about scene blocks that exceeded the per-file byte budget.
+   * When present the LLM must compact those scenes instead of appending.
+   */
+  sceneSizeWarning?: string;
   /** List of existing scene filenames (relative, e.g. ["work.md", "hobby.md"]) */
   existingSceneFiles?: string[];
   /** Maximum number of scene blocks allowed */
   maxScenes: number;
+  /** Maximum bytes allowed for a single scene block file (default: 256KB). */
+  maxSceneBytes?: number;
   /** Prompt family for L2 scene extraction (default: chat). */
   promptMode?: MemoryPromptMode;
+  /**
+   * Tenant output template (custom memory prompt in template mode).
+   * When absent the system prompt is byte-identical to the built-in one.
+   */
+  template?: TemplateRenderContext;
 }
 
 export interface SceneExtractionPromptResult {
@@ -46,7 +59,13 @@ export interface SceneExtractionPromptResult {
 // Contains maxScenes as a constraint parameter.
 // ============================
 
-function buildSceneSystemPrompt(maxScenes: number): string {
+/** Render a byte budget in a form that is easy for the LLM to reason about. */
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.round(bytes / 1024)} KB`;
+}
+
+function buildSceneSystemPrompt(maxScenes: number, maxSceneBytes: number): string {
   return `Consolidate L1 facts into L2 scenes that can be read on demand. Write in the language of the L1 facts, not the language of these instructions.
 Every valid input keeps its input id or all of its source message IDs. Never fabricate evidence, times or scope.
 
@@ -54,8 +73,11 @@ File operations:
 - Use read/write/edit on scene files; the working directory is scene_blocks, so use bare relative filenames. read only the files in the input list.
 - New filenames use only letters, digits, CJK characters, hyphens, underscores and dots, and end in .md. No path separators.
 - Prefer to read and then update the file for the same matter; do not create duplicates. At most ${maxScenes} files; distinct matters in this batch may get separate files. Cover every sourced, valid fact in this batch, task state included, not only long-term preferences. At the limit, merge related files; never drop unrelated facts to fit the quota.
+- A single scene file may not exceed ${formatBytes(maxSceneBytes)}. When a file is near or over that size, do not append to it: compact it first (merge duplicates, drop outdated entries, condense wording without losing facts) or split an independent sub-topic into a new file when the quota allows.
 - write takes {path,content}; edit takes {path,edits:[{oldText,newText}]}.
 - After a merge, write [DELETED] to the old file, not an empty string or any other marker. Do not generate batch reports, system configuration or persona.md.
+
+Time order: each new memory's event_time is when its conversation happened; a scene's "Covers conversations through" is the latest conversation it has absorbed. A backlog can deliver older conversations late. If event_time is earlier than the target scene's covered time, the memory is a late backfill: do not rewrite the scene's current facts, state or decisions; record a contradiction under conflicts with that memory's date, and add non-contradicting details as background. Judge new versus old only by event_time, never by list position or processing order. Leave the system-maintained META line last_event_time unchanged.
 
 Keep each document within 1500 characters and use this format (omit sections without enough information; never pad). META keys stay as shown; write the headings and values in the output language:
 -----META-START-----
@@ -80,7 +102,7 @@ reason: the specific evidence and correction
 [/PERSONA_UPDATE_REQUEST]`;
 }
 
-function buildWorkSceneSystemPrompt(maxScenes: number): string {
+function buildWorkSceneSystemPrompt(maxScenes: number, maxSceneBytes: number): string {
   return `# Team Work Method Memory Consolidation Architect
 
 **Output language**: write all natural-language content of the \`.md\` scene files (filenames, section headings, body) in the language of the memories in the "New Memories List"; keep the META field names (created/updated/summary/heat) and markers such as \`[DELETED]\` in English. The section headings in the template are only a structural skeleton; write them in the output language.
@@ -128,6 +150,12 @@ You receive three inputs:
 3. Current Time: the concrete timestamp for generating metadata.
 
 **⚠️ Scene file limit: ${maxScenes}. After processing, the number of scene files in the directory must be strictly less than this limit.**
+
+**🚨 Per-file size limit for a scene: ${formatBytes(maxSceneBytes)}.**
+- A scene distills **methodology**, not an event log. Unbounded growth breaks later processing.
+- **When a scene is near or over the limit, do not append to it.** Compact it first: merge duplicate practice entries, remove old content superseded by newer conclusions, condense long processes into reusable conclusions.
+- If a new memory belongs to a scene over the limit: ① compact that scene first to make room; or ② split an independent sub-topic into a new scene (when the count limit allows).
+- **Compacted content must keep its information density**: condense the wording, never drop facts.
 
 ---
 
@@ -253,6 +281,11 @@ Methodology distillation: the core output of each Scene Block is reusable work m
 Use facts and states only to explain where a method came from and when it applies; do not pile up historical details.
 
 Conflict detection: if a new memory contradicts an old one, record it under "Evolution log" or "Open questions" instead of overwriting directly.
+Time order (important): each new memory's \`event_time\` is when its conversation actually happened; a scene's "Covers conversations through" in the scene summary is the latest conversation that scene has absorbed. While a backlog is processed, older conversations may arrive **late**.
+- If a new memory's event_time is **earlier** than the target scene's "Covers conversations through", it is a **late backfill of old information**: **do not rewrite existing methods, conclusions, task states or decisions**; when it contradicts an existing conclusion, record it under "Evolution log" (with that memory's date) or "Open questions"; non-contradicting details may be added as background.
+- Only when event_time is later than (or equal to) "Covers conversations through", or the scene has no such time, update conclusions with the new information as usual.
+- Judge "new/old" only by event_time, never by a memory's position in the list or processing order.
+- The META line last_event_time is maintained by the system; **do not modify or delete** it.
 
 ---
 
@@ -350,8 +383,66 @@ reason: a specific description of the reason
 - **Delete files**: use **write**(\`path\`=filename, \`content\`='[DELETED]') to write the delete marker. The system cleans up these files automatically. **Important**: only the \`[DELETED]\` marker triggers system cleanup. Writing an empty string is rejected by the system, and writing markers such as \`[ARCHIVE]\` or \`[CONSOLIDATED]\` does not delete the file.`;
 }
 
-function getSceneSystemPrompt(maxScenes: number, promptMode: MemoryPromptMode = "chat"): string {
-  return promptMode === "code" ? buildWorkSceneSystemPrompt(maxScenes) : buildSceneSystemPrompt(maxScenes);
+function getSceneSystemPrompt(
+  maxScenes: number,
+  maxSceneBytes: number,
+  promptMode: MemoryPromptMode = "chat",
+): string {
+  return promptMode === "code"
+    ? buildWorkSceneSystemPrompt(maxScenes, maxSceneBytes)
+    : buildSceneSystemPrompt(maxScenes, maxSceneBytes);
+}
+
+// ============================
+// Template mode: replace built-in output-template slot
+// ============================
+
+const L2_TEMPLATE_HEADING_NOTE = "Use the section headings of the body template in the Output Specification exactly as given; do not translate or rewrite them.";
+const L2_TEMPLATE_CONFLICT_NOTE = "record it in the evolution/open-question section of the body template instead of overwriting directly.";
+
+/**
+ * Text substitutions that remove references to built-in section names
+ * (otherwise the model mixes built-in sections into the tenant template).
+ * Each entry is applied only if found; tests assert all anchors exist.
+ */
+export const L2_TEMPLATE_SUBSTITUTIONS: Record<MemoryPromptMode, Array<[string | RegExp, string]>> = {
+  chat: [
+    ["record a contradiction under conflicts with that memory's date", "record a contradiction in the evolution/open-question section of the body template with that memory's date"],
+  ],
+  code: [
+    ["The section headings in the template are only a structural skeleton; write them in the output language.", L2_TEMPLATE_HEADING_NOTE],
+    ["Conflict detection: if a new memory contradicts an old one, record it under \"Evolution log\" or \"Open questions\" instead of overwriting directly.", `Conflict detection: if a new memory contradicts an old one, ${L2_TEMPLATE_CONFLICT_NOTE}`],
+    ["record it under \"Evolution log\" (with that memory's date) or \"Open questions\"", "record it in the evolution/open-question section of the body template (with that memory's date)"],
+    [/### Writing guidelines \(strictly follow\)\n[\s\S]*?(?=\n---\n\n### Heat Management)/, "### Writing guidelines (strictly follow)\n\nOrganize content strictly by the body template in the Output Specification; do not use sections outside the template.\n"],
+  ],
+};
+
+const L2_OUTPUT_SPEC_START: Record<MemoryPromptMode, string> = {
+  chat: "Keep each document within",
+  code: "## Output Specification",
+};
+const L2_OUTPUT_SPEC_END: Record<MemoryPromptMode, RegExp> = {
+  chat: /^Only when the user explicitly/m,
+  code: /^#{2,4} Proactively trigger/m,
+};
+
+/** Apply the tenant template to a built-in L2 system prompt. Throws if slot anchors are missing. */
+export function applyL2Template(
+  base: string,
+  template: TemplateRenderContext,
+  promptMode: MemoryPromptMode = "chat",
+): string {
+  let out = base;
+  for (const [from, to] of L2_TEMPLATE_SUBSTITUTIONS[promptMode]) {
+    out = typeof from === "string" ? out.replace(from, () => to) : out.replace(from, () => to);
+  }
+  const start = out.indexOf(L2_OUTPUT_SPEC_START[promptMode]);
+  const endMatch = L2_OUTPUT_SPEC_END[promptMode].exec(out.slice(start));
+  if (start === -1 || !endMatch) {
+    throw new Error("scene-extraction: output-spec slot anchors not found");
+  }
+  const end = start + endMatch.index;
+  return `${out.slice(0, start)}${renderL2TemplateSlot(template)}\n\n${out.slice(end)}`;
 }
 
 // ============================
@@ -364,13 +455,20 @@ export function buildSceneExtractionPrompt(params: SceneExtractionPromptParams):
     sceneSummaries,
     currentTimestamp,
     sceneCountWarning,
+    sceneSizeWarning,
     existingSceneFiles,
     maxScenes,
+    maxSceneBytes = 262144,
     promptMode = "chat",
+    template,
   } = params;
 
   const warningSection = sceneCountWarning
     ? `\n⚠️ **Scene count warning**: ${sceneCountWarning}\n`
+    : "";
+
+  const sizeWarningSection = sceneSizeWarning
+    ? `\n🚨 **Scene size warning**: ${sceneSizeWarning}\n`
     : "";
 
   const fileListSection = existingSceneFiles && existingSceneFiles.length > 0
@@ -378,7 +476,7 @@ export function buildSceneExtractionPrompt(params: SceneExtractionPromptParams):
     : `### 📁 Existing scene files\n(no existing scene files yet)\n`;
 
   const userPrompt = `**Output language**: write scene file content in the dominant language of the memories in the New Memories List below.
-${warningSection}
+${warningSection}${sizeWarningSection}
 ### 1️⃣ New Memories List
 ${memoriesJson}
 
@@ -390,8 +488,9 @@ ${currentTimestamp}
 
 ${fileListSection}`;
 
+  const baseSystemPrompt = getSceneSystemPrompt(maxScenes, maxSceneBytes, promptMode);
   return {
-    systemPrompt: getSceneSystemPrompt(maxScenes, promptMode),
+    systemPrompt: template ? applyL2Template(baseSystemPrompt, template, promptMode) : baseSystemPrompt,
     userPrompt,
   };
 }

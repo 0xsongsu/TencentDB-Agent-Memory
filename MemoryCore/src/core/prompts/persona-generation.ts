@@ -7,11 +7,17 @@
  */
 
 import type { MemoryPromptMode } from "../../config.js";
+import { renderL3TemplateSlot, type TemplateRenderContext } from "../memory-prompt/template.js";
 
 export interface PersonaPromptParams {
   mode: "first" | "incremental";
   /** Prompt family for L3 generation (default: chat). */
   promptMode?: MemoryPromptMode;
+  /**
+   * Tenant output template (custom memory prompt in template mode).
+   * When absent the system prompt is byte-identical to the built-in one.
+   */
+  template?: TemplateRenderContext;
   currentTime: string;
   totalProcessed: number;
   sceneCount: number;
@@ -165,6 +171,30 @@ Follow the format below and write the final content with the **write** or **edit
 - ✅ Operate only on \`persona.md\``;
 
 // ============================
+// Template mode: replace built-in output-template slot (to end of prompt)
+// ============================
+
+const L3_TEMPLATE_SUBSTITUTIONS: Record<MemoryPromptMode, Array<[string, string]>> = {
+  chat: [],
+  code: [],
+};
+
+const L3_OUTPUT_TEMPLATE_START = /^## (?:📝 )?Output template/m;
+
+/** Apply the tenant template to a built-in L3 system prompt. Throws if slot anchor is missing. */
+export function applyL3Template(
+  base: string,
+  template: TemplateRenderContext,
+  promptMode: MemoryPromptMode = "chat",
+): string {
+  let out = base;
+  for (const [from, to] of L3_TEMPLATE_SUBSTITUTIONS[promptMode]) out = out.replace(from, () => to);
+  const match = L3_OUTPUT_TEMPLATE_START.exec(out);
+  if (!match) throw new Error("persona-generation: output-template slot anchor not found");
+  return `${out.slice(0, match.index)}${renderL3TemplateSlot(template, promptMode)}`;
+}
+
+// ============================
 // User Prompt builder (dynamic data)
 // ============================
 
@@ -172,6 +202,7 @@ export function buildPersonaPrompt(params: PersonaPromptParams): PersonaPromptRe
   const {
     mode,
     promptMode = "chat",
+    template,
     currentTime,
     totalProcessed,
     sceneCount,
@@ -223,8 +254,9 @@ ${changedScenesContent}
 ${existingPersonaSection}
 ${iterationGuide}`;
 
+  const baseSystemPrompt = isCodeMode ? TEAM_MEMORY_SYSTEM_PROMPT : PERSONA_SYSTEM_PROMPT;
   return {
-    systemPrompt: isCodeMode ? TEAM_MEMORY_SYSTEM_PROMPT : PERSONA_SYSTEM_PROMPT,
+    systemPrompt: template ? applyL3Template(baseSystemPrompt, template, promptMode) : baseSystemPrompt,
     userPrompt,
   };
 }

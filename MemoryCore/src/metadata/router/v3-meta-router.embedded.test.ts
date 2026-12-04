@@ -5,7 +5,7 @@ import { SqliteMetadataStore } from "../store/sqlite-adapter.js";
 
 async function call(
   embeddedOwnerUserId: string | undefined,
-  service = { getAgentById: async (agentId: string) => ({ agent_id: agentId }) } as unknown as MetadataService,
+  service = { getAgentForCaller: async (agentId: string) => ({ agent_id: agentId }) } as unknown as MetadataService,
   route = "agent/get",
   body: Record<string, unknown> = { agent_id: "team-agent:a" },
 ) {
