@@ -305,8 +305,9 @@ async function findCandidates(
 
     const candidates: MemoryRecord[] = recalled.hits
       .filter((r) => !newRecordIds.has(r.record_id))
-      .slice(0, topK)
-      .map(hitToMemoryRecord);
+      .map(hitToMemoryRecord)
+      .filter((r) => r.metadata.memory_kind !== "user_understanding")
+      .slice(0, topK);
 
     matches.push({ newMemory: mem, candidates });
   }

@@ -305,14 +305,22 @@ export class SceneExtractor {
     const batchMaxEventTime = batchEventTimes[batchEventTimes.length - 1];
     const batchMinEventTime = batchEventTimes[0];
 
+    const writeFilenamePrefix = this.promptMode === "chat" ? (memories.every((memory) => (memory.metadata?.scope === "task" || memory.metadata?.source === "activity")) ? "task-" : "user-") : undefined;
+    const sceneCount = writeFilenamePrefix
+      ? index.filter((entry) => entry.filename.startsWith(writeFilenamePrefix)).length
+      : index.length;
     const { summaries: sceneSummaries, filenames: existingSceneFiles } =
-      this.buildSceneSummaries(index, preExtractEventTimes);
+      this.buildSceneSummaries(index, `${writeFilenamePrefix ? `${writeFilenamePrefix}*` : "Total"} scenes: ${sceneCount} / ${this.maxScenes}`, preExtractEventTimes);
     const sceneSizeWarning = this.buildSceneSizeWarning(preExtractSnapshots);
 
     // Build scene count warning (tiered system)
     let sceneCountWarning: string | undefined;
-    const sceneCount = index.length;
-    if (sceneCount >= this.maxScenes) {
+    if (this.promptMode === "chat") {
+      if (sceneCount >= this.maxScenes) {
+        sceneCountWarning = `There are **${sceneCount} ${writeFilenamePrefix}* scenes** and the limit is ${this.maxScenes}. If this batch brings a new matter, first retire the scene whose matter is finished or has gone longest without news; do not merge unrelated scenes.`;
+        this.logger?.warn(`${TAG} extract() scene count at limit: ${sceneCount}/${this.maxScenes}`);
+      }
+    } else if (sceneCount >= this.maxScenes) {
       sceneCountWarning = `There are **${sceneCount} scenes**, at or above the limit of ${this.maxScenes}!\n**MERGE first**: combine the 2-4 most similar scenes into one, then process the new memories.\nMerge candidates: the scenes with the lowest heat or heavily overlapping topics.`;
       this.logger?.warn(`${TAG} extract() scene count at limit: ${sceneCount}/${this.maxScenes}`);
     } else if (sceneCount === this.maxScenes - 1) {
@@ -356,9 +364,8 @@ export class SceneExtractor {
       promptMode: this.promptMode,
       template: resolveTemplateContext(this.memoryPrompt),
     });
-    const writeFilenamePrefix = this.promptMode === "chat" ? (memories.every((memory) => (memory.metadata?.scope === "task" || memory.metadata?.source === "activity")) ? "task-" : "user-") : undefined;
     const systemPrompt = composeMemorySystemPrompt(baseSystemPrompt, this.memoryPrompt) + (writeFilenamePrefix
-      ? `\nThis batch may only write or edit scene files whose names start with ${writeFilenamePrefix}. Other files are read-only: never delete, rewrite or move them; new files must use this prefix too.` : "");
+      ? `\nThis batch may only write or edit scene files whose names start with ${writeFilenamePrefix}. Other files are read-only: never delete, rewrite or move them; new files must use this prefix too, and only they count toward the file limit.${writeFilenamePrefix === "user-" ? " The user's standing preferences, rules and personal facts are one matter: add them to the existing user- file instead of starting a file per preference." : ""}` : "");
     this.logger?.debug?.(`${TAG} extract() prompt built: ${userPrompt.length} chars (${Date.now() - promptStartMs}ms)`);
 
     // Phase 4: Run LLM agent (sandboxed to scene_blocks/)
@@ -983,6 +990,7 @@ export class SceneExtractor {
    */
   private buildSceneSummaries(
     index: SceneIndexEntry[],
+    capacity: string,
     lastEventTimes: ReadonlyMap<string, string> = new Map(),
   ): { summaries: string; filenames: string[] } {
     if (index.length === 0) return { summaries: "", filenames: [] };
@@ -991,7 +999,7 @@ export class SceneExtractor {
     const filenames: string[] = [];
 
     // Inject capacity counter at the top — LLM sees this first
-    lines.push(`**Total scenes: ${index.length} / ${this.maxScenes}**`);
+    lines.push(`**${capacity}**`);
     lines.push("");
 
     for (const entry of index) {

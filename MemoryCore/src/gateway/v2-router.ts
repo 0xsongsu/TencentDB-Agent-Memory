@@ -40,6 +40,8 @@ import {
   conversationCountRequestSchema,
   atomicUpdateRequestSchema,
   atomicImportRequestSchema,
+  atomicPreviousRequestSchema,
+  atomicRestoreRequestSchema,
   atomicQueryRequestSchema,
   atomicSearchRequestSchema,
   atomicDeleteRequestSchema,
@@ -162,6 +164,8 @@ const V3_ALLOWED_SUBPATHS = new Set<string>([
   "/conversation/count",
   "/atomic/update",
   "/atomic/import",
+  "/atomic/previous",
+  "/atomic/restore",
   "/atomic/query",
   "/atomic/search",
   "/atomic/delete",
@@ -424,6 +428,8 @@ const DATAPLANE_HANDLERS: Record<string, RouteHandler> = {
   "/conversation/count": handleConversationCount,
   "/atomic/update": handleAtomicUpdate,
   "/atomic/import": handleAtomicImport,
+  "/atomic/previous": handleAtomicPrevious,
+  "/atomic/restore": handleAtomicRestore,
   "/atomic/query": handleAtomicQuery,
   "/atomic/search": handleAtomicSearch,
   "/atomic/delete": handleAtomicDelete,
@@ -1242,6 +1248,69 @@ async function handleAtomicImport(body: unknown, _auth: V2AuthContext, requestId
     return errorEnvelope(503, "Atomic memory store write failed", requestId);
   }
   return successEnvelope({ id: input.id, imported: true }, requestId);
+}
+
+function archiveScope(deps: V2RouterDeps) {
+  const iso = deps.requestIsolation;
+  return iso
+    ? { teamId: iso.teamId, userId: iso.userId, agentId: iso.agentId, taskId: iso.taskId }
+    : undefined;
+}
+
+async function handleAtomicPrevious(body: unknown, _auth: V2AuthContext, requestId: string, deps: V2RouterDeps): Promise<ApiResponseEnvelope> {
+  const parsed = atomicPreviousRequestSchema.safeParse(body);
+  if (!parsed.success) return errorEnvelope(400, formatZodError(parsed.error), requestId);
+  const store = deps.getStore();
+  if (!store?.queryL1Previous) return errorEnvelope(503, "Memory archive not available", requestId);
+  const rows = await store.queryL1Previous(parsed.data.ids, archiveScope(deps));
+  return successEnvelope({
+    items: rows.map((row) => ({
+      id: row.record_id,
+      current_id: row.current_id,
+      content: row.content,
+    })),
+  }, requestId);
+}
+
+async function handleAtomicRestore(body: unknown, _auth: V2AuthContext, requestId: string, deps: V2RouterDeps): Promise<ApiResponseEnvelope> {
+  const parsed = atomicRestoreRequestSchema.safeParse(body);
+  if (!parsed.success) return errorEnvelope(400, formatZodError(parsed.error), requestId);
+  const store = deps.getStore();
+  if (!store?.getL1Archived || !store.deleteL1Archived) return errorEnvelope(503, "Memory archive not available", requestId);
+  const { id } = parsed.data;
+  const archived = await store.getL1Archived(id, archiveScope(deps));
+  if (!archived) return errorEnvelope(404, `Archived memory not found: ${id}`, requestId);
+  const embedding = deps.getEmbedding();
+  let vector: Float32Array | undefined;
+  if (embedding) {
+    try {
+      vector = await embedding.embed(archived.content);
+    } catch (error) {
+      deps.logger.warn(`[v2-router] L1 restore embedding failed: ${String(error)}`);
+    }
+  }
+  const restored = await store.upsertL1({
+    id,
+    content: archived.content,
+    type: archived.type as MemoryRecord["type"],
+    priority: archived.priority,
+    scene_name: archived.scene_name,
+    source_message_ids: [],
+    metadata: parseMetadataJson(archived.metadata_json),
+    timestamps: [archived.timestamp_str, archived.timestamp_start, archived.timestamp_end].filter(Boolean),
+    createdAt: archived.created_time,
+    updatedAt: new Date().toISOString(),
+    version: archived.version,
+    sessionKey: archived.session_key,
+    sessionId: archived.session_id,
+    taskId: archived.task_id,
+    teamId: archived.team_id,
+    userId: archived.user_id,
+    agentId: archived.agent_id,
+  }, vector);
+  if (!restored) return errorEnvelope(503, "Atomic memory store write failed", requestId);
+  await store.deleteL1Archived(id);
+  return successEnvelope({ id }, requestId);
 }
 
 async function handleAtomicQuery(body: unknown, _auth: V2AuthContext, requestId: string, deps: V2RouterDeps): Promise<ApiResponseEnvelope> {
@@ -2446,6 +2515,8 @@ export {
   handleConversationCount,
   handleAtomicUpdate,
   handleAtomicImport,
+  handleAtomicPrevious,
+  handleAtomicRestore,
   handleAtomicQuery,
   handleAtomicSearch,
   handleAtomicDelete,

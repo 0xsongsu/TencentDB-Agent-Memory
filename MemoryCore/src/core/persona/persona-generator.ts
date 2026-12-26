@@ -123,7 +123,10 @@ export class PersonaGenerator {
       }
       index = verified;
     }
-    const changedScenes = index.filter((e) => {
+    const profileScenes = this.promptMode === "chat" && !requireKnownSources
+      ? index.filter((e) => !e.filename.startsWith("task-"))
+      : index;
+    const changedScenes = profileScenes.filter((e) => {
       if (!existingPersona || cp.request_persona_update || !cp.last_persona_time) return true;
       const updatedMs = new Date(e.updated).getTime();
       const personaMs = new Date(cp.last_persona_time).getTime();
@@ -154,8 +157,8 @@ export class PersonaGenerator {
       }
     }
 
-    if (changedSceneContents.length === 0 && (existingPersona || requireKnownSources)) {
-      this.logger?.debug?.(`${TAG} No scene changes and persona exists, skipping generation`);
+    if (changedSceneContents.length === 0) {
+      this.logger?.debug?.(`${TAG} No scene changes for the profile, skipping generation`);
       return "unchanged";
     }
 
@@ -164,17 +167,12 @@ export class PersonaGenerator {
     this.logger?.debug?.(`${TAG} Generation mode: ${mode}, ${changedSceneContents.length} scene blocks to process`);
 
     // 5. Build changed scenes section with guidance (matching Python reference format)
-    let changedScenesContent: string;
-    if (changedSceneContents.length > 0) {
-      changedScenesContent =
-        `\n\n## 📄 Full content of the changed scenes\n\n` +
-        `*These ${changedSceneContents.length} scenes changed since the last persona update. Their full content is preloaded:*\n\n` +
-        changedSceneContents.join("\n\n") +
-        `\n\n---\n\n` +
-        `⚠️ **Focus on the changed scenes**: they are **new or modified since the last update**; analyze the new information in them.\n`;
-    } else {
-      changedScenesContent = `\n\n⚠️ **No changed scenes**: every scene was analyzed in the last persona update; this run may read all scenes for a global review.\n`;
-    }
+    const changedScenesContent =
+      `\n\n## 📄 Full content of the changed scenes\n\n` +
+      `*These ${changedSceneContents.length} scenes changed since the last persona update. Their full content is preloaded:*\n\n` +
+      changedSceneContents.join("\n\n") +
+      `\n\n---\n\n` +
+      `⚠️ **Focus on the changed scenes**: they are **new or modified since the last update**; analyze the new information in them.\n`;
 
     // 6. Build prompt
     const personaFilePath = this.storage
@@ -189,7 +187,7 @@ export class PersonaGenerator {
       promptMode: this.promptMode,
       currentTime: new Date().toISOString(),
       totalProcessed: cp.total_processed,
-      sceneCount: index.length,
+      sceneCount: profileScenes.length,
       changedSceneCount: changedScenes.length,
       changedScenesContent,
       existingPersona,

@@ -384,7 +384,7 @@ export async function writeMemory(params: {
       if (!upsertOk) throw new Error(`L1 store write failed for ${record.id}`);
       if ((decision.action === "update" || decision.action === "merge") && decision.target_ids.length) {
         const targets = decision.target_ids.filter((id) => id !== record.id);
-        if (targets.length && !(await vectorStore.deleteL1Batch(targets, { teamId, userId, agentId, taskId }))) throw new Error(`Failed to retire old L1 versions for ${record.id}`);
+        if (targets.length && !(await vectorStore.deleteL1Batch(targets, { teamId, userId, agentId, taskId }, record.id))) throw new Error(`Failed to retire old L1 versions for ${record.id}`);
       }
       logger?.debug?.(`${TAG} [vec-dual-write] upsert result=${upsertOk} id=${record.id}`);
     } catch (err) {

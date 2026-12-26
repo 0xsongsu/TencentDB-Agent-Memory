@@ -232,6 +232,7 @@ export async function extractL1Memories(params: {
   for (const scene of scenes) {
     sceneNames.push(scene.scene_name);
     for (const mem of scene.memories) {
+      if (mem.type === "request" && (options.promptMode ?? "chat") === "chat") continue;
       const memType = normalizeType(mem.type);
       if (!memType) {
         logger?.warn?.(`${TAG} Skipping memory with invalid type "${mem.type}"`);
@@ -242,7 +243,14 @@ export async function extractL1Memories(params: {
         throw new Error(`L1 returned invalid new-message provenance: ${JSON.stringify(mem.source_message_ids)}`);
       }
       if ((options.promptMode ?? "chat") === "chat") {
-        const evidence = mem.metadata.evidence;
+        const evidence = Array.isArray(mem.metadata.evidence)
+          ? mem.metadata.evidence.flatMap((item) => {
+              const source = sources.find((candidate) => candidate?.id === item?.message_id);
+              return typeof item?.quote !== "string" || source?.content.includes(item.quote)
+                ? [item]
+                : item.quote.split(/\.{3,}|…+/).map((quote: string) => ({ ...item, quote: quote.trim() })).filter(({ quote }: { quote: string }) => quote);
+            })
+          : [];
         const grounded = Array.isArray(evidence) && evidence.length > 0 && evidence.every((item) =>
           item && typeof item.message_id === "string" && typeof item.quote === "string" && item.quote.trim() &&
           sources.some((source) => source !== undefined && source.id === item.message_id && source.content.includes(item.quote)),

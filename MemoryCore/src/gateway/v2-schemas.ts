@@ -145,6 +145,14 @@ export const atomicImportRequestSchema = z.object({
 });
 export type AtomicImportRequest = z.infer<typeof atomicImportRequestSchema>;
 
+export const atomicPreviousRequestSchema = z.object({
+  ids: z.array(z.string().min(1)).min(1).max(100),
+});
+
+export const atomicRestoreRequestSchema = z.object({
+  id: z.string().min(1),
+});
+
 // ============================
 // Count endpoints (sdk-v3.yaml)
 // ============================

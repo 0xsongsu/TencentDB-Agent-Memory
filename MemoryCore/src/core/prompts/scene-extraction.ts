@@ -72,27 +72,29 @@ Every valid input keeps its input id or all of its source message IDs. Never fab
 File operations:
 - Use read/write/edit on scene files; the working directory is scene_blocks, so use bare relative filenames. read only the files in the input list.
 - New filenames use only letters, digits, CJK characters, hyphens, underscores and dots, and end in .md. No path separators.
-- Prefer to read and then update the file for the same matter; do not create duplicates. At most ${maxScenes} files; distinct matters in this batch may get separate files. Cover every sourced, valid fact in this batch, task state included, not only long-term preferences. At the limit, merge related files; never drop unrelated facts to fit the quota.
-- A single scene file may not exceed ${formatBytes(maxSceneBytes)}. When a file is near or over that size, do not append to it: compact it first (merge duplicates, drop outdated entries, condense wording without losing facts) or split an independent sub-topic into a new file when the quota allows.
+- One file holds one matter: a project, plan, problem or area the user would recognize by name. Update the file of the same matter; never put unrelated matters into one file. Later conversations see only the filename until they open the file, so the filename must name the matter (such as Kyoto-trip-April.md), never words like merged, tasks, misc or queue.
+- Cover every sourced, valid fact in this batch, task state included, not only long-term preferences.
+- At most ${maxScenes} files. When a new matter needs a file and none is left, retire the file whose matter is finished or has gone longest without news by writing [DELETED] to it; its facts stay searchable in L1. Merge two files only when they are about the same matter.
+- A single scene file may not exceed ${formatBytes(maxSceneBytes)}. When a file is near or over that size, do not append to it: rewrite it as the current state first.
 - write takes {path,content}; edit takes {path,edits:[{oldText,newText}]}.
-- After a merge, write [DELETED] to the old file, not an empty string or any other marker. Do not generate batch reports, system configuration or persona.md.
+- To remove a file, write [DELETED] to it, not an empty string or any other marker. Do not generate batch reports, system configuration or persona.md.
 
 Time order: each new memory's event_time is when its conversation happened; a scene's "Covers conversations through" is the latest conversation it has absorbed. A backlog can deliver older conversations late. If event_time is earlier than the target scene's covered time, the memory is a late backfill: do not rewrite the scene's current facts, state or decisions; record a contradiction under conflicts with that memory's date, and add non-contradicting details as background. Judge new versus old only by event_time, never by list position or processing order. Leave the system-maintained META line last_event_time unchanged.
 
-Keep each document within 1500 characters and use this format (omit sections without enough information; never pad). META keys stay as shown; write the headings and values in the output language:
+Keep each document within 3000 characters: it describes how the matter stands now, not its history. When facts change, rewrite the line and move its IDs along; drop finished steps and replaced details already in the file. Write one line per fact, with the L1 IDs it rests on in one bracket at the end, such as "- The release moved to 12 March (2026-03-02) [m_1a2b, m_3c4d]"; do not write out quotes, scopes or message IDs. Use this format (omit sections without enough information; never pad). META keys stay as shown; write the headings and values in the output language:
 -----META-START-----
 created: the original creation time, or the current ISO time
 updated: the current ISO time
-summary: a concise summary of the current goal, state and confirmed facts
+summary: one sentence on what the matter is and where it stands, without IDs
 heat: 1 when new; +1 on update; the sum +1 on merge
 -----META-END-----
-# Concrete matter
+# <name of the matter>
 ## Confirmed facts and decisions
-- Fact; scope; source L1 ID / message ID; evidence time
+- Fact (date) [L1 ID]
 ## Current progress and open items
-- Goal; current state; latest update; next step with evidence
+- What is open and its current state (date) [L1 ID]
 ## Explicit long-term preferences
-- Only the user's words with evidence of being long-term, and their scope
+- Only what the user said applies beyond one task (date) [L1 ID]
 ## Conflicts and corrections
 - Only unresolved conflicts or the evidence a correction needs
 

@@ -37,6 +37,7 @@ import type {
   L0FtsResult,
   L0QueryRow,
   L1RecordRow,
+  L1ArchivedRow,
   L1QueryFilter,
   L0CountFilter,
   L0PaginatedFilter,
@@ -141,6 +142,10 @@ export interface L0RecordRow {
 }
 
 const TAG = "[memory-tdai][sqlite]";
+const L1_COLUMNS = `record_id, content, type, priority, scene_name, session_key, session_id,
+  team_id, task_id, user_id, agent_id, version, timestamp_str, timestamp_start, timestamp_end,
+  created_time, updated_time, metadata_json`;
+const L1_ARCHIVE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** Persisted metadata about the embedding provider used to generate stored vectors. */
 interface EmbeddingMeta {
@@ -546,6 +551,34 @@ export class VectorStore implements IMemoryStore {
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_l1_user_agent_session ON l1_records(user_id, agent_id, session_id)");
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_l1_user_updated  ON l1_records(user_id, updated_time)");
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_l1_agent_updated ON l1_records(agent_id, updated_time)");
+
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS l1_archive (
+        record_id TEXT PRIMARY KEY,
+        content TEXT NOT NULL,
+        type TEXT,
+        priority INTEGER,
+        scene_name TEXT,
+        session_key TEXT,
+        session_id TEXT,
+        team_id TEXT,
+        task_id TEXT,
+        user_id TEXT,
+        agent_id TEXT,
+        version INTEGER,
+        timestamp_str TEXT,
+        timestamp_start TEXT,
+        timestamp_end TEXT,
+        created_time TEXT,
+        updated_time TEXT,
+        metadata_json TEXT,
+        archived_time TEXT NOT NULL,
+        replaced_by TEXT NOT NULL
+      )
+    `);
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_l1_archive_replaced_by ON l1_archive(replaced_by)");
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_l1_archive_archived_time ON l1_archive(archived_time)");
+    this.purgeExpiredL1Archive();
 
     // Vector virtual table (cosine distance) — only created when dimensions > 0.
     // When provider="none", dimensions=0 and vec0 tables are deferred until a
@@ -1479,6 +1512,7 @@ export class VectorStore implements IMemoryStore {
       try {
         const result = this.stmtDeleteMeta.run(recordId);
         const deleted = (result as any)?.changes > 0;
+        this.purgeL1Previous(recordId);
         if (this.vecTablesReady) this.stmtDeleteVec!.run(recordId);
         if (this.ftsAvailable) {
           try { this.stmtL1FtsDelete.run(recordId); } catch { /* non-fatal */ }
@@ -1504,7 +1538,7 @@ export class VectorStore implements IMemoryStore {
    *
    * **Fault-tolerant**: logs a warning on failure, never throws.
    */
-  deleteL1Batch(recordIds: string[], filter?: IsolationFilter): boolean {
+  deleteL1Batch(recordIds: string[], filter?: IsolationFilter, replacedBy?: string): boolean {
     if (this.degraded) return false;
     if (recordIds.length === 0) return true;
 
@@ -1516,12 +1550,21 @@ export class VectorStore implements IMemoryStore {
             const meta = this.stmtGetMeta.get(id) as { user_id?: string; agent_id?: string; session_id?: string; session_key?: string } | undefined;
             if (!meta || !rowMatchesIsolation(meta, filter)) continue;
           }
+          if (replacedBy) {
+            this.db.prepare(
+              `INSERT OR REPLACE INTO l1_archive (${L1_COLUMNS}, archived_time, replaced_by)
+               SELECT ${L1_COLUMNS}, ?, ? FROM l1_records WHERE record_id = ?`,
+            ).run(new Date().toISOString(), replacedBy, id);
+          } else {
+            this.purgeL1Previous(id);
+          }
           this.stmtDeleteMeta.run(id);
           if (this.vecTablesReady) this.stmtDeleteVec!.run(id);
           if (this.ftsAvailable) {
             try { this.stmtL1FtsDelete.run(id); } catch { /* non-fatal */ }
           }
         }
+        this.purgeExpiredL1Archive();
         this.db.exec("COMMIT");
       } catch (err) {
         try {
@@ -1536,6 +1579,46 @@ export class VectorStore implements IMemoryStore {
       );
       return false;
     }
+  }
+
+  private purgeExpiredL1Archive(): void {
+    this.db.prepare("DELETE FROM l1_archive WHERE archived_time < ?")
+      .run(new Date(Date.now() - L1_ARCHIVE_RETENTION_MS).toISOString());
+  }
+
+  private purgeL1Previous(recordId: string): void {
+    this.db.prepare(`
+      WITH RECURSIVE chain(id) AS (
+        SELECT record_id FROM l1_archive WHERE replaced_by = ?
+        UNION
+        SELECT a.record_id FROM l1_archive a JOIN chain ON a.replaced_by = chain.id
+      )
+      DELETE FROM l1_archive WHERE record_id IN (SELECT id FROM chain)
+    `).run(recordId);
+  }
+
+  queryL1Previous(currentIds: string[], filter?: IsolationFilter): L1ArchivedRow[] {
+    const rows = this.db.prepare(`
+      WITH RECURSIVE chain(id, current_id) AS (
+        SELECT record_id, replaced_by FROM l1_archive WHERE replaced_by IN (${currentIds.map(() => "?").join(", ")})
+        UNION
+        SELECT a.record_id, chain.current_id FROM l1_archive a JOIN chain ON a.replaced_by = chain.id
+      )
+      SELECT ${L1_COLUMNS}, current_id
+      FROM l1_archive JOIN chain ON record_id = chain.id
+      ORDER BY archived_time DESC, updated_time DESC
+    `).all(...currentIds) as unknown as L1ArchivedRow[];
+    return rows.filter((row) => rowMatchesIsolation(row, filter));
+  }
+
+  getL1Archived(recordId: string, filter?: IsolationFilter): L1RecordRow | null {
+    const row = this.db.prepare(`SELECT ${L1_COLUMNS} FROM l1_archive WHERE record_id = ?`)
+      .get(recordId) as unknown as L1RecordRow | undefined;
+    return row && rowMatchesIsolation(row, filter) ? row : null;
+  }
+
+  deleteL1Archived(recordId: string): void {
+    this.db.prepare("DELETE FROM l1_archive WHERE record_id = ?").run(recordId);
   }
 
   /**
@@ -2836,8 +2919,6 @@ export class VectorStore implements IMemoryStore {
         `SELECT record_id FROM l1_records WHERE ${where}`,
       ).all(...params) as Array<{ record_id: string }>).map((r) => r.record_id);
 
-      if (l0Ids.length === 0 && l1Ids.length === 0) return empty;
-
       this.db.exec("BEGIN");
       try {
         let l0Deleted = 0;
@@ -2865,6 +2946,8 @@ export class VectorStore implements IMemoryStore {
             try { this.db.prepare("DELETE FROM l1_fts WHERE record_id = ?").run(id); } catch { /* fts may not exist */ }
           }
         }
+
+        this.db.prepare(`DELETE FROM l1_archive WHERE ${where}`).run(...params);
 
         this.db.exec("COMMIT");
         return { l0Deleted, l1Deleted, profilesDeleted: 0 };

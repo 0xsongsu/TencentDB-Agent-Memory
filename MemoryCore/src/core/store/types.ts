@@ -133,6 +133,10 @@ export interface L1RecordRow {
   metadata_json: string;
 }
 
+export interface L1ArchivedRow extends L1RecordRow {
+  current_id: string;
+}
+
 // ============================
 // L0 Types (Raw Conversations)
 // ============================
@@ -613,7 +617,7 @@ export interface IMemoryStore extends MemoryPromptStore, MemoryGenerationRefStor
 
   upsertL1(record: MemoryRecord, embedding?: Float32Array): MaybePromise<boolean>;
   deleteL1(recordId: string, filter?: IsolationFilter): MaybePromise<boolean>;
-  deleteL1Batch(recordIds: string[], filter?: IsolationFilter): MaybePromise<boolean>;
+  deleteL1Batch(recordIds: string[], filter?: IsolationFilter, replacedBy?: string): MaybePromise<boolean>;
   deleteL1Expired(cutoffIso: string): MaybePromise<number>;
 
   // ── L1 Read ──────────────────────────────────────────────
@@ -716,6 +720,10 @@ export interface IMemoryStore extends MemoryPromptStore, MemoryGenerationRefStor
    * plus the total count of matching rows.
    */
   queryL1Paginated?(filter: L1PaginatedFilter): MaybePromise<L1PaginatedResult>;
+
+  queryL1Previous?(currentIds: string[], filter?: IsolationFilter): MaybePromise<L1ArchivedRow[]>;
+  getL1Archived?(recordId: string, filter?: IsolationFilter): MaybePromise<L1RecordRow | null>;
+  deleteL1Archived?(recordId: string): MaybePromise<void>;
 
   /**
    * Delete all L0 messages belonging to a session.
